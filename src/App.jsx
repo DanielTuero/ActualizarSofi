@@ -85,6 +85,7 @@ function App() {
   const [reportProfile, setReportProfile] = useState(loadReportProfile);
   const [reportProfileFileName, setReportProfileFileName] = useState("");
   const [lastSavedAt, setLastSavedAt] = useState(null);
+  const [backupSaveStatus, setBackupSaveStatus] = useState({ state: "saved", savedAt: null });
   const [automaticBackup, setAutomaticBackup] = useState({ fileName: "", permission: "prompt", savedAt: "" });
   const [now, setNow] = useState(new Date());
   const [notice, setNotice] = useState("");
@@ -95,6 +96,8 @@ function App() {
   const importInputRef = useRef(null);
   const stateRef = useRef(state);
   const automaticBackupInFlightRef = useRef(false);
+  const userHasInteractedRef = useRef(false);
+  const initialBackupLoadedRef = useRef(false);
 
   async function writeAutomaticBackup(currentState, notify = false) {
     if (automaticBackupInFlightRef.current) return null;
@@ -123,6 +126,34 @@ function App() {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/backup", { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error("No hay un respaldo disponible.");
+        return response.json();
+      })
+      .then((backup) => {
+        const restoredState = parseBackup(JSON.stringify(backup));
+        setState(restoredState);
+        setAutomaticBackup((current) => ({
+          ...current,
+          fileName: "Respaldo.json",
+          permission: "granted",
+          savedAt: backup.exportedAt || "",
+        }));
+        setBackupSaveStatus({ state: "saved", savedAt: backup.exportedAt || null });
+        initialBackupLoadedRef.current = true;
+      })
+      .catch((error) => {
+        initialBackupLoadedRef.current = true;
+        if (error.name !== "AbortError" && error.message !== "No hay un respaldo disponible.") {
+          setNotice("No se pudo cargar el último respaldo; se conservaron los datos locales.");
+        }
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
     stateRef.current = state;
     try {
       persistState(state);
@@ -133,10 +164,59 @@ function App() {
   }, [state]);
 
   useEffect(() => {
+    const markInteraction = () => {
+      userHasInteractedRef.current = true;
+    };
+    window.addEventListener("pointerdown", markInteraction, { once: true });
+    window.addEventListener("keydown", markInteraction, { once: true });
+    return () => {
+      window.removeEventListener("pointerdown", markInteraction);
+      window.removeEventListener("keydown", markInteraction);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!initialBackupLoadedRef.current || !userHasInteractedRef.current) return undefined;
+    setBackupSaveStatus((current) => ({ ...current, state: "saving" }));
+    const controller = new AbortController();
+    const timeout = window.setTimeout(async () => {
+      try {
+        const response = await fetch("/api/backup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(state),
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("No se pudo actualizar Respaldo.json.");
+        const result = await response.json();
+        setAutomaticBackup((current) => ({
+          ...current,
+          fileName: result.fileName,
+          permission: "granted",
+          savedAt: result.savedAt,
+        }));
+        setBackupSaveStatus({ state: "saved", savedAt: result.savedAt });
+      } catch (error) {
+        if (error.name !== "AbortError") {
+          setBackupSaveStatus((current) => ({ ...current, state: "error" }));
+          setNotice(error.message || "No se pudo guardar el respaldo automático.");
+        }
+      }
+    }, 750);
+
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [state]);
+
+  useEffect(() => {
     let mounted = true;
     getAutomaticBackupFileStatus()
       .then((status) => {
-        if (mounted) setAutomaticBackup((current) => ({ ...current, ...status }));
+        if (mounted) {
+          setAutomaticBackup((current) => (current.fileName === "Respaldo.json" ? current : { ...current, ...status }));
+        }
       })
       .catch(() => {});
     return () => {
@@ -145,15 +225,11 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (automaticBackup.fileName === "Respaldo.json") return undefined;
     if (!automaticBackup.fileName || automaticBackup.permission !== "granted") return undefined;
     const timeout = window.setTimeout(() => writeAutomaticBackup(state), 10_000);
     return () => window.clearTimeout(timeout);
   }, [state, automaticBackup.fileName, automaticBackup.permission]);
-
-  useEffect(() => {
-    const interval = window.setInterval(() => writeAutomaticBackup(stateRef.current), 5 * 60_000);
-    return () => window.clearInterval(interval);
-  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -838,11 +914,28 @@ function App() {
           )}
           <div className="topbar-actions">
             <span
-              className="local-save-status"
-              title={lastSavedAt ? `Último guardado local: ${lastSavedAt.toLocaleString("es-MX")}` : "Preparando guardado local"}
+              className={`local-save-status ${backupSaveStatus.state}`}
+              title={
+                backupSaveStatus.savedAt
+                  ? `Respaldo actualizado: ${new Date(backupSaveStatus.savedAt).toLocaleString("es-MX")}`
+                  : lastSavedAt
+                    ? `Guardado local: ${lastSavedAt.toLocaleString("es-MX")}`
+                    : "Preparando guardado"
+              }
             >
-              <Check size={14} />
-              {lastSavedAt ? "Guardado" : "Guardando…"}
+              {backupSaveStatus.state === "error" ? <X size={14} /> : backupSaveStatus.state === "saving" ? <Save size={14} /> : <Check size={14} />}
+              {backupSaveStatus.state === "error"
+                ? "No se pudieron guardar los cambios"
+                : backupSaveStatus.state === "saving"
+                  ? "Guardando cambios…"
+                  : `Todos los cambios están guardados${
+                      backupSaveStatus.savedAt
+                        ? ` · ${new Date(backupSaveStatus.savedAt).toLocaleTimeString("es-MX", {
+                            hour: "numeric",
+                            minute: "2-digit",
+                          })}`
+                        : ""
+                    }`}
             </span>
             <button
               type="button"

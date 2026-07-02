@@ -423,6 +423,23 @@ label {
   white-space: nowrap;
 }
 
+.local-save-status.saving {
+  color: #8a6a18;
+}
+
+.local-save-status.saving svg {
+  animation: save-status-pulse 0.9s ease-in-out infinite;
+}
+
+.local-save-status.error {
+  color: var(--danger);
+}
+
+@keyframes save-status-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
 /* ---------- Buttons ---------- */
 
 .icon-button,
